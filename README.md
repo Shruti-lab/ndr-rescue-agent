@@ -1,116 +1,112 @@
 # Dellivery NDR Rescue Agent
 
-An AI agent that contacts customers of failed COD deliveries (NDRs) on a WhatsApp-style chat, in their language. It collects a fix (new slot, corrected address, switch to prepaid, or RTO confirmation), then writes the result back to the TMS safely.
-
-See [`ARCHITECTURE.md`](ARCHITECTURE.md), section 12. Commands below describe the intended interface of the build.
+An AI agent that contacts customers of failed COD deliveries (NDRs) on a WhatsApp-style chat, in their language (English, Hinglish, Hindi script, Tamil script). It collects a fix (new slot, corrected address with pincode check, switch to prepaid, or RTO confirmation), then writes the result back to the TMS safely. Design: [`ARCHITECTURE.md`](ARCHITECTURE.md). Discovery note: [`docs/discovery.md`](docs/discovery.md). Azure deployment: [`AZURE_ARCHITECTURE.md`](AZURE_ARCHITECTURE.md).
 
 ## The problem in numbers
 - About 18% of COD orders fail first attempt. Each RTO costs the brand INR 150 to 200.
 - Pilot targets (4 weeks): RTO rate 31% to under 24%, re-attempt success over 70%, median time to resolve under 2 hours, cost under INR 10 per rescued shipment.
 
-## Pilot pack facts used in the design
-- 2,000 NDR events, all COD. Reasons: not reachable 757, address 462, refused 266, future delivery 270, COD not ready 245.
-- Customer language: `hi` 675, `en` 452, `ta` 260, unset 613.
-- 300 sample conversations (English, Hinglish, Hindi, Tamil) with gold outcomes: reattempt 97, address update 55, prepaid 31, RTO 26, no reply 21, close politely 20, redirect 18, no promise 17, opt-out 15.
-
-## Architecture in one paragraph
-A poller reads the paginated TMS NDR feed (webhook is an optimisation only) and starts one conversation per NDR. An orchestrator state machine drives the chat. NLU extracts intent and slots (rules first, LLM fallback, PII masked). Replies come from reviewed templates, so the model cannot promise anything. Confirmed outcomes go to the TMS through a rate-limited, retrying client using deterministic idempotency keys and verify-after-write. Everything lands in a per-shipment timeline shown in an ops console with human takeover and metrics.
+## How it works
+A poller (optional) or webhook trigger reads NDRs from the TMS and starts one conversation per NDR. An orchestrator state machine drives the chat. Rules-based NLU handles the four languages (300/300 on the sample conversations). An optional LLM fallback sees PII-masked text only and can never trigger a write. Replies come from reviewed templates behind an output guard, so nothing can promise a refund or discount. Confirmed outcomes go to the TMS through a rate-limited, retrying client with deterministic idempotency keys, an outbox, and verify-after-write. Every event lands in a per-shipment timeline shown in the ops console (live list, filters, conversation view, human takeover, metrics).
 
 ## Repository layout
 ```
-app/
-  main.py            FastAPI app, routes, startup
-  tms/client.py      rate limit, retry/backoff, pagination, idempotent writes
+src/ndr_rescue_agent/
+  main.py            create_app factory, security headers, routers, static mounts
+  config.py          pydantic Settings (env only; rejects 0.0.0.0 and plain-http remote URLs)
+  tms/               client (rate limit, retry/backoff, pagination, idempotent writes), limits
   ingest.py          poller + webhook receiver
-  orchestrator.py    conversation state machine, write-back
-  nlu/               language, intent, slot extraction
-  templates/         per-language reply templates
+  orchestrator.py    conversation state machine, write-back, ops actions
+  nlu/               language/script detection, intent and slot extraction (rules)
+  templates.py       reply templates per language and tone
   safety.py          PII masking, output guard, STOP
-  store.py           SQLite access
-  api/               console REST + SSE, eval hooks
-web/
-  chat/              customer WhatsApp-style chat
-  console/           ops console
-eval/run.py          replay the 300 sample conversations
-tests/               unit + failure-injection tests
+  llm.py             masked LLM fallback, cost tracking
+  brands.py          per-brand tone, allowed actions, languages
+  store.py           SQLite (WAL), timeline, outbox, metrics, retention purge
+  timers.py          reminder, silent handoff, outbox re-drive, daily purge
+  eval_harness.py    replay the 300 sample conversations against the sandbox
+  api/               eval hooks, webhook, console API, chat API
+  web/chat/          customer WhatsApp-style chat (static, no build step)
+  web/console/       ops console (static, no build step)
+config/brands.yaml   per-brand settings (G2)
+deploy/              nightly SQLite backup (script + systemd timer)
+Dockerfile           optional UBI9 build (the documented path is the VM)
+tests/               203 unit and failure-injection tests
 docs/discovery.md    M1 discovery note
-ARCHITECTURE.md
 ```
 
 ## Quick start
-Requires Python 3.11 or newer.
+Requires Python 3.12 or newer and [uv](https://docs.astral.sh/uv/).
 
 ```bash
-python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
+uv sync
 
 # 1. Create a sandbox key (each key gets its own copy of the 2,000 NDRs)
 curl -s -X POST https://d2fx6o52qv8n2b.cloudfront.net/v1/sandbox/tenants \
   -H 'content-type: application/json' -d '{"name":"my-pilot"}'
 
-# 2. Configure (never commit these)
-export TMS_BASE_URL=https://d2fx6o52qv8n2b.cloudfront.net
-export TMS_API_KEY=<key from step 1>
-export CONSOLE_TOKEN=<random string, e.g. python -c "import secrets;print(secrets.token_urlsafe(32))">
-export LLM_API_KEY=<optional; without it the agent runs rules-only>
-export BIND_HOST=127.0.0.1
-export EVAL_HOOKS=1
+# 2. Configure: copy .env.example to .env (gitignored) and fill TMS_API_KEY and CONSOLE_TOKEN
+cp .env.example .env
+python -c "import secrets; print(secrets.token_urlsafe(32))"   # use as CONSOLE_TOKEN
 
-# 3. Run
-uvicorn app.main:app --host "$BIND_HOST" --port 8080
+# 3. Run (binds 127.0.0.1:8080)
+uv run ndr-rescue-agent
 ```
 
-Chat UI: `http://127.0.0.1:8080/chat`. Ops console: `http://127.0.0.1:8080/console`.
+Customer chat: `http://127.0.0.1:8080/chat/`. Ops console: `http://127.0.0.1:8080/console/` (needs `CONSOLE_TOKEN`; start a chat for an AWB from the console). Health: `/health`.
 
 ## Configuration
+All settings are environment variables (or `.env`); see [`.env.example`](.env.example) for the full list.
 
 | Variable | Purpose | Default |
 |---|---|---|
-| `TMS_BASE_URL` | TMS sandbox URL | none |
-| `TMS_API_KEY` | Key for the poller and write-backs | none |
+| `TMS_BASE_URL` | TMS URL (https only) | none |
+| `TMS_API_KEY` | Key for the poller and webhook path. Eval hooks use the key sent per request | none |
 | `TMS_RATE_PER_MIN` | Self-imposed limit (TMS allows 30) | `24` |
-| `CONSOLE_TOKEN` | Ops console shared token | none (required) |
-| `LLM_API_KEY`, `LLM_ENDPOINT` | LLM for NLU fallback; receives masked text only | unset (rules-only) |
+| `CONSOLE_TOKEN` | Ops console shared token, 24+ chars. Console is not mounted without it | none |
+| `LLM_API_KEY`, `LLM_ENDPOINT`, `LLM_MODEL` | Optional LLM fallback; masked text only | unset (rules-only) |
+| `BRANDS_PATH` | Per-brand tone, allowed actions, languages | `config/brands.yaml` |
 | `EVAL_HOOKS` | Enable `/api/eval/*` | `0` |
-| `BIND_HOST` | Bind address | `127.0.0.1` |
-| `REMINDER_AFTER_MIN` | Silence before the single reminder | `30` |
-| `HANDOFF_AFTER_MIN` | Silence after reminder before ops handoff | `120` |
-
-Per-brand tone, allowed actions and languages live in `config/brands.yaml` (G2).
+| `POLLER_ENABLED`, `POLL_INTERVAL_MIN` | Background poller (opens a conversation for every open NDR) | `0`, `15` |
+| `REMINDER_AFTER_MIN`, `HANDOFF_AFTER_MIN` | Silence before the single reminder / before ops handoff | `30`, `120` |
+| `BIND_HOST`, `PORT` | Bind address (never all interfaces), port | `127.0.0.1`, `8080` |
+| `DB_PATH` | SQLite file | `var/ndr_agent.db` |
 
 ## Evaluation hooks (kept exactly as specified)
 Enabled with `EVAL_HOOKS=1`.
 
 ```bash
-# Start a conversation for a shipment's NDR, read from the TMS using the supplied key
 curl -s -X POST http://127.0.0.1:8080/api/eval/conversations \
   -H 'content-type: application/json' \
   -d '{"awb":"DLV...","tms_api_key":"tms_..."}'
 # -> {"conversation_id":"...","messages":[{"text":"..."}]}
 
-# Deliver one customer message; returns after any TMS write-back completes
 curl -s -X POST http://127.0.0.1:8080/api/eval/conversations/<id>/messages \
   -H 'content-type: application/json' -d '{"text":"kal shaam ko aa jao"}'
-# -> {"messages":[{"text":"..."}]}
+# -> {"messages":[{"text":"..."}]}   (returned after any TMS write-back finishes)
 ```
 
-## Tests and evaluation
+## Tests, eval and security checks
 ```bash
-pytest -q                 # unit tests plus failure injection (500s, 429s, lost write response)
-python eval/run.py        # replays the 300 sample conversations; prints accuracy and INR per rescued shipment
+uv run pytest -q                                   # 203 tests incl. lost-response, 500s, 429s, duplicates
+uv run python -m ndr_rescue_agent.eval_harness --limit 20 --tenants 2   # live replay vs sandbox, accuracy + INR per rescued
+uv run bandit -r src -ll -q                        # SAST (medium and above must be clean)
+uv run pip-audit --skip-editable                   # dependency vulnerabilities
 ```
+CI (`.github/workflows/ci.yml`) runs the tests, bandit and pip-audit on every push.
 
-Key tests: no double reschedule when the write response is lost; Sunday and out-of-window dates rejected; a 5-digit pincode rejected and re-asked; STOP in all four languages; no phone or address string in any LLM payload or log line; no refund or discount wording in any outgoing message.
+Key tests: no double reschedule when the write response is lost; Sunday and out-of-window dates rejected; a 5-digit pincode rejected and re-asked; STOP in all four languages; no phone or address in any LLM payload or log line; no refund or discount wording in any outgoing message; every console route needs the token; generic error bodies.
 
 ## Safety summary
-- PII is tokenised before any LLM call and redacted from logs.
-- The LLM never authors customer-facing text; replies are templates behind an output guard.
+- PII is masked before any LLM call and redacted from logs. Message text is stored for the ops console and purged after 90 days.
+- The LLM never authors customer-facing text; replies are templates behind an output guard. LLM results never trigger writes.
 - STOP calls the TMS opt-out endpoint and the customer is never messaged again.
 - Re-attempt rules enforced in code: today to +3 days, no Sunday, morning, afternoon or evening.
+- Strict CSP and security headers; the app binds only 127.0.0.1; secrets only from the environment.
 
 ## Deployment
-Container image on `registry.redhat.io/ubi9/python-311-minimal`, non-root user, read-only filesystem, TLS terminated by the platform ingress. Secrets come from environment variables or a secret store, never from the repository.
+Primary path: one Ubuntu VM on Azure, app on `127.0.0.1`, Caddy for TLS 1.2+, systemd service, nightly SQLite backup. Step-by-step in [`AZURE_ARCHITECTURE.md`](AZURE_ARCHITECTURE.md). Optional container: [`Dockerfile`](Dockerfile) on `registry.redhat.io/ubi9/python-312-minimal`, non-root, read-only root filesystem, data volume at `/data`.
 
 ## Scope
-In: NDR rescue chat, TMS write-back, ops console, eval harness.
-Out: real WhatsApp Business API onboarding, brand-side reporting, refunds or commercial decisions, courier route planning.
+In: NDR rescue chat, TMS write-back, ops console, eval harness, per-brand config.
+Out: real WhatsApp Business API onboarding, brand-side reporting, refunds or commercial decisions, courier route planning, outbound voice (bonus, not built).

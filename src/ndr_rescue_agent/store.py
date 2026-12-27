@@ -282,7 +282,7 @@ class Store:
             f"""SELECT c.id, c.awb, c.state, c.language, c.mode, c.needs_attention, c.created_at, c.updated_at,
                        s.brand, s.reason_code, s.customer_name, s.city, s.outcome, s.opted_out
                 FROM conversations c JOIN shipments s ON s.awb=c.awb
-                {clause} ORDER BY c.updated_at DESC LIMIT ? OFFSET ?""",
+                {clause} ORDER BY c.updated_at DESC LIMIT ? OFFSET ?""",  # nosec B608
             (*params, limit, max(0, int(offset))),
         )
 
@@ -317,7 +317,7 @@ class Store:
                 (conv_id, direction, sender, text, now),
             )
             col = "last_inbound_at" if direction == "in" else "last_outbound_at"
-            self._db.execute(f"UPDATE conversations SET {col}=?, updated_at=? WHERE id=?", (now, now, conv_id))
+            self._db.execute(f"UPDATE conversations SET {col}=?, updated_at=? WHERE id=?", (now, now, conv_id))  # nosec B608
             return int(cur.lastrowid)
 
     def get_messages(self, conv_id: str, after_id: int = 0) -> list[dict]:
@@ -388,7 +388,7 @@ class Store:
         where, params = ("WHERE s.brand=?", (brand,)) if brand else ("", ())
         rows = self._all(
             f"""SELECT s.outcome, s.first_contact_at, s.resolved_at, s.ndr_at, s.created_at, s.opted_out, s.status
-                FROM shipments s {where}""",
+                FROM shipments s {where}""",  # nosec B608
             params,
         )
         contacted = [r for r in rows if r["first_contact_at"]]
@@ -424,7 +424,7 @@ class Store:
         outbox_cutoff = (datetime.now(timezone.utc) - timedelta(days=outbox_done_days)).isoformat()
         with self._lock:
             closed = "SELECT id FROM conversations WHERE updated_at < ? AND state IN ('RESOLVED','CLOSED','OPTED_OUT')"
-            m = self._db.execute(f"DELETE FROM messages WHERE conversation_id IN ({closed})", (cutoff,)).rowcount
+            m = self._db.execute(f"DELETE FROM messages WHERE conversation_id IN ({closed})", (cutoff,)).rowcount  # nosec B608
             t = self._db.execute("DELETE FROM timeline WHERE at < ?", (cutoff,)).rowcount
             o = self._db.execute("DELETE FROM outbox WHERE status='done' AND updated_at < ?", (outbox_cutoff,)).rowcount
             l = self._db.execute("DELETE FROM llm_calls WHERE at < ?", (cutoff,)).rowcount
@@ -450,7 +450,7 @@ class Store:
         if touch:
             sets.append("updated_at=?")
             params.append(utcnow())
-        self._exec(f"UPDATE {table} SET {', '.join(sets)} WHERE {key_col}=?", (*params, key))
+        self._exec(f"UPDATE {table} SET {', '.join(sets)} WHERE {key_col}=?", (*params, key))  # nosec B608
 
 
 def _minutes_between(a: str | None, b: str | None) -> float | None:

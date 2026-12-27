@@ -9,7 +9,7 @@ from urllib.parse import urlparse
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-_FORBIDDEN_BIND_HOSTS = {"0.0.0.0", "::", "0:0:0:0:0:0:0:0", ""}
+_FORBIDDEN_BIND_HOSTS = {"0.0.0.0", "::", "0:0:0:0:0:0:0:0", ""}  # nosec B104
 _LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
 
