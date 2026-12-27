@@ -1,0 +1,92 @@
+{
+    "data": [
+        {
+            "ndr_id": "NDR06EA00001",
+            "awb": "DLV06EA100000",
+            "brand": "Wakefit",
+            "reason_code": "CUSTOMER_NOT_REACHABLE",
+            "courier_remark": "Phone switched off, no answer at door",
+            "attempt_no": 2,
+            "attempted_at": "2026-12-22T10:35:25.699Z",
+            "payment_mode": "COD",
+            "cod_amount": 399,
+            "customer": {
+                "name": "Kavya Sharma",
+                "phone": "9167021521",
+                "preferred_language": null
+            },
+            "address": {
+                "line1": "108, Civil Lines",
+                "city": "Mumbai",
+                "pincode": "400013"
+            },
+            "items": [
+                {
+                    "sku": "SKU8413",
+                    "name": "Kurta",
+                    "qty": 1
+                }
+            ]
+        },
+        {
+            "ndr_id": "NDR06EA00002",
+            "awb": "DLV06EA100001",
+            "brand": "Plum",
+            "reason_code": "CUSTOMER_NOT_REACHABLE",
+            "courier_remark": "Phone switched off, no answer at door",
+            "attempt_no": 2,
+            "attempted_at": "2026-12-22T10:06:11.203Z",
+            "payment_mode": "COD",
+            "cod_amount": 749,
+            "customer": {
+                "name": "Sneha Yadav",
+                "phone": "9215336851",
+                "preferred_language": null
+            },
+            "address": {
+                "line1": "332, Gandhi Nagar",
+                "city": "Delhi",
+                "pincode": "110033"
+            },
+            "items": [
+                {
+                    "sku": "SKU1376",
+                    "name": "Kurta",
+                    "qty": 1
+                }
+            ]
+        },
+        {
+            "ndr_id": "NDR06EA00003",
+            "awb": "DLV06EA100002",
+            "brand": "boAt",
+            "reason_code": "CUSTOMER_NOT_REACHABLE",
+            "courier_remark": "Phone switched off, no answer at door",
+            "attempt_no": 1,
+            "attempted_at": "2026-12-23T00:29:23.346Z",
+            "payment_mode": "COD",
+            "cod_amount": 649,
+            "customer": {
+                "name": "Karthik Pillai",
+                "phone": "9358647758",
+                "preferred_language": "hi"
+            },
+            "address": {
+                "line1": "247, Sector 12",
+                "city": "Mumbai",
+                "pincode": "400012"
+            },
+            "items": [
+                {
+                    "sku": "SKU9087",
+                    "name": "Trimmer",
+                    "qty": 1
+                }
+            ]
+        }
+    ],
+    "page": 1,
+    "per_page": 3,
+    "total": 2000,
+    "next_page": 2
+}

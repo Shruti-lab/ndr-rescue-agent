@@ -52,18 +52,25 @@ Single process, single SQLite file with a worker task for the poller and timers.
 
 ## 3. Components
 
-| Component | Responsibility | Planned path |
+Paths are under `src/ndr_rescue_agent/`. The app is created by the `create_app` factory in `main.py`.
+
+| Component | Responsibility | Path |
 |---|---|---|
-| TMS client | Auth, token-bucket limiter, retry and backoff, pagination iterator, idempotent writes, verify-after-write | `app/tms/client.py` |
-| Ingestion | Poll `status=open` pages, upsert by `ndr_id`, enqueue new NDRs. Webhook endpoint feeds the same upsert | `app/ingest.py` |
-| Orchestrator | Per-conversation state machine; the only code allowed to cause TMS writes | `app/orchestrator.py` |
-| NLU | Detect language and script; classify intent; extract slot, address, pincode, consent. Rules first, LLM fallback | `app/nlu/` |
-| Templates | Reviewed reply text per language x intent x brand tone | `app/templates/` |
-| Safety | PII tokeniser, output guard, STOP matcher, log redaction filter | `app/safety.py` |
-| Store | SQLite tables, append-only timeline | `app/store.py` |
-| Console API | REST plus SSE for live list, conversation view, takeover, metrics | `app/api/` |
-| Web chat and console | Static HTML/JS, no build step | `web/chat`, `web/console` |
-| Eval | Replays the 300 conversations; reports outcome accuracy and cost | `eval/` |
+| TMS client | Auth, token-bucket limiter, retry and backoff, pagination iterator, idempotent writes, verify-after-write | `tms/client.py`, `tms/limits.py` |
+| Ingestion | Poll `status=open` pages, upsert by `ndr_id`, enqueue new NDRs. Webhook endpoint feeds the same upsert | `ingest.py`, `api/webhooks.py` |
+| Orchestrator | Per-conversation state machine; the only code allowed to cause TMS writes; ops takeover and release | `orchestrator.py` |
+| NLU | Detect language and script; classify intent; extract slot, address, pincode, consent. Rules first | `nlu/` |
+| LLM fallback | Masked, capped at 3 calls per conversation, never used for addresses, never triggers a write | `llm.py` |
+| Templates | Reviewed reply text per language x intent x brand tone | `templates.py` |
+| Brand config | Tone, allowed actions, languages per brand (G2) | `brands.py`, `config/brands.yaml` |
+| Safety | PII masker, output guard, STOP matcher, log redaction filter | `safety.py`, `logging_setup.py` |
+| Store | SQLite (WAL) tables, append-only timeline, metrics, retention purge | `store.py` |
+| Timers | 30-minute reminder, 120-minute silent handoff, outbox re-drive, daily purge | `timers.py` |
+| Console API | REST for live list (polling), conversation view, takeover, ops messages, metrics; shared-token auth | `api/console.py` |
+| Customer chat API | Conversation id in the URL fragment is the credential | `api/chat.py` |
+| Web chat and console | Static HTML/JS, no build step, strict CSP | `web/chat`, `web/console` |
+| Eval hooks | The two graders' endpoints, behind `EVAL_HOOKS` | `api/eval.py` |
+| Eval harness | Replays the 300 conversations; reports outcome accuracy and cost | `eval_harness.py` |
 
 ## 4. TMS client (M2)
 
@@ -231,7 +238,7 @@ Message text is stored unmasked for the ops console (the console is first-party)
 
 ## 8. Ops console (M5)
 
-- **Live list**: SSE-updated table of shipments with filters on brand, reason, state, language and "needs attention" (HUMAN, `HANDED_TO_OPS`, failed write).
+- **Live list**: auto-refreshing (polling) list of conversations with filters on AWB, brand, reason, state, language and "needs attention" (HUMAN, `HANDED_TO_OPS`, failed write). Polling replaced SSE to keep one process and no long-lived connections.
 - **Conversation view**: full transcript plus the per-shipment timeline from section 7, including TMS write results.
 - **Human takeover**: sets `mode=human`, so the bot stops. Ops sends as `sender=ops`. A "Hand back to bot" button is available.
 - **Metrics**: contacted, resolved, rescued % (resolved with a non-RTO outcome divided by contacted), median time to resolve (first NDR to `resolved_at`), RTO confirmed, opt-outs, and cost per rescued shipment.
@@ -254,8 +261,11 @@ Message text is stored unmasked for the ops console (the console is first-party)
 Outputs: overall accuracy, accuracy by action and by language, confusion list, and cost per rescued shipment (LLM tokens times price, divided by rescued count). The target from the transcript is under INR 10.
 
 ## 10. Deployment and security posture
-- Container base `registry.redhat.io/ubi9/python-311-minimal`, non-root `USER 1001`, read-only root filesystem, dropped capabilities.
-- Service bind address comes from `BIND_HOST`, default `127.0.0.1`. In a container, a reverse proxy or the platform ingress terminates TLS (1.2 or higher) and forwards to the app. We do not bind `0.0.0.0` in code defaults.
+- Primary deployment: one Azure Ubuntu VM, systemd service as an unprivileged user, Caddy for TLS (`AZURE_ARCHITECTURE.md`). SQLite lives on the VM disk with a nightly consistent backup (`deploy/backup_db.py` and its systemd timer, 7 copies kept).
+- Optional container (`Dockerfile`): base `registry.redhat.io/ubi9/python-312-minimal`, `USER 1001`, read-only root filesystem with a `/data` volume, all capabilities dropped, host networking so the app can stay on `127.0.0.1`.
+- Service bind address comes from `BIND_HOST`, default `127.0.0.1`. Settings validation rejects `0.0.0.0`, `::` and an empty host, and any non-https remote URL. A reverse proxy terminates TLS (1.2 or higher).
+- Every response carries a strict CSP (no inline script, no framing), `nosniff`, `no-referrer` and `no-store`. Unexpected errors return `{"error": "Internal error"}`; validation errors do not echo input.
+- CI (`.github/workflows/ci.yml`) runs tests, bandit and pip-audit on every push.
 - Secrets (`TMS_API_KEY`, `LLM_API_KEY`, `CONSOLE_TOKEN`) only from environment variables; `.env` is gitignored.
 - Dependencies pinned in a lock file and scanned in CI.
 - Error responses are generic; details go to server-side structured logs only.
@@ -284,5 +294,17 @@ Scale-out path beyond the pilot: replace SQLite with Postgres, run the poller as
 | Area | Status |
 |---|---|
 | Sandbox behaviour verified (pagination shape, pincode semantics, idempotency, opt-out) | Done |
-| Code (TMS client, agent, console, eval) | Done |
-| `docs/discovery.md` (M1) | Done |
+| M1 `docs/discovery.md` | Done |
+| M2 TMS client (retry, backoff, rate limit, pagination, idempotent writes, reconcile) | Done, failure-injection tested |
+| M3 Conversation agent (4 languages, reminder, polite close) | Done, 300/300 on samples with rules only |
+| M4 Write-back and timeline | Done (outbox, re-drive on restart) |
+| M5 Ops console (filters, conversation view, takeover, metrics) | Done |
+| M6 Safety (PII masking, no promises, STOP) | Done, security tests in `tests/test_security.py` |
+| G1 Eval harness and INR per rescued | Done (per-message cost is an assumption, shown in the report) |
+| G2 Brand config | Done |
+| Customer web chat and eval hooks | Done |
+| Deployment (VM runbook, Caddy, systemd, backup, optional Dockerfile) | Written, to be executed on Azure |
+| CI (tests, bandit, pip-audit) | Done |
+| LLM fallback against the real Groq endpoint | Not yet exercised live (tested with a mock) |
+| Bonus: outbound voice call | Not built |
+| Bonus: pincode serviceability check, Hindi and Tamil script replies | Done |

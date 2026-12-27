@@ -40,6 +40,9 @@ async function api(path, opts = {}) {
 
 function signOut(msg) {
   token = ""; sessionStorage.removeItem("console_token"); clearInterval(timer);
+  selected = null;
+  $("metrics").replaceChildren(); $("list").replaceChildren(); $("count").textContent = "";
+  $("detail").hidden = true; $("empty").hidden = false;
   $("app").hidden = true; $("logout").hidden = true; $("login").hidden = false;
   $("login-error").textContent = msg || "";
 }
@@ -110,6 +113,7 @@ function renderList(rows) {
 
 async function refreshList() {
   const [list, metrics, filters] = await Promise.all([api("/conversations?" + query()), api("/metrics"), api("/filters")]);
+  if (!token) return;
   fill($("f-brand"), filters.brands);
   renderList(list.data); renderMetrics(metrics);
 }
@@ -149,7 +153,7 @@ function renderDetail(d) {
 
 async function loadDetail() {
   if (!selected) return;
-  try { renderDetail(await api("/conversations/" + encodeURIComponent(selected))); }
+  try { const d = await api("/conversations/" + encodeURIComponent(selected)); if (token) renderDetail(d); }
   catch (e) { if (e.message !== "unauthorized") $("action-error").textContent = e.message; }
 }
 
@@ -162,7 +166,7 @@ async function act(path, body) {
 }
 
 function start() {
-  $("login").hidden = true; $("app").hidden = false; $("logout").hidden = false;
+  $("login").hidden = true; $("login-error").textContent = ""; $("app").hidden = false; $("logout").hidden = false;
   fill($("f-reason"), Object.keys(REASONS), (v) => REASONS[v]);
   fill($("f-state"), STATES); fill($("f-lang"), Object.keys(LANGS), (v) => LANGS[v]);
   const tick = () => { refreshList().catch(() => {}); loadDetail(); };

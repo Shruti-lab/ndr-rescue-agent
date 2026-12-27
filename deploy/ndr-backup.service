@@ -1,0 +1,15 @@
+[Unit]
+Description=Nightly SQLite backup for the NDR Rescue Agent
+
+[Service]
+Type=oneshot
+User=ndr
+Group=ndr
+StateDirectory=ndr-agent
+ExecStart=/opt/ndr-rescue-agent/app/.venv/bin/python /opt/ndr-rescue-agent/app/deploy/backup_db.py /var/lib/ndr-agent/ndr_agent.db /var/lib/ndr-agent/backups 7
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/ndr-agent
+CapabilityBoundingSet=
