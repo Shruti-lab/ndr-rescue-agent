@@ -17,6 +17,8 @@ input, select { font:inherit; padding:6px 8px; border:1px solid var(--line); bor
 main { display:grid; grid-template-columns:380px 1fr; gap:12px; padding:12px; height:calc(100vh - 62px); }
 .list-pane, .detail-pane { background:var(--card); border:1px solid var(--line); border-radius:10px; overflow:hidden; display:flex; flex-direction:column; min-height:0; }
 .detail-pane { overflow:auto; padding:14px; display:block; }
+.start { display:flex; gap:6px; padding:10px 10px 0; } .start input { flex:1; }
+#start-error { margin:0; padding:2px 12px 0; }
 .filters { display:grid; grid-template-columns:1fr 1fr; gap:6px; padding:10px; border-bottom:1px solid var(--line); }
 .filters input[type=text], #f-awb { grid-column:1 / -1; } .check { grid-column:1 / -1; color:var(--muted); }
 .count { padding:6px 12px; color:var(--muted); font-size:12px; border-bottom:1px solid var(--line); }

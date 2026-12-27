@@ -23,6 +23,11 @@
 
   <main id="app" hidden>
     <aside class="list-pane">
+      <div class="start">
+        <input id="start-awb" placeholder="Start chat for AWB" aria-label="AWB to start" maxlength="64">
+        <button id="start-btn">Start</button>
+      </div>
+      <p id="start-error" class="error" role="alert"></p>
       <div class="filters">
         <input id="f-awb" placeholder="AWB starts with" aria-label="AWB">
         <select id="f-brand" aria-label="Brand"><option value="">All brands</option></select>
@@ -44,6 +49,7 @@
             <div id="d-sub" class="muted"></div>
           </div>
           <div class="actions">
+            <button id="b-chat" class="ghost">Open customer chat</button>
             <button id="b-takeover">Take over</button>
             <button id="b-release" class="ghost">Hand back to bot</button>
             <button id="b-clear" class="ghost">Clear flag</button>

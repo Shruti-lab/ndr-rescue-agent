@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Requ
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..orchestrator import OpsError
+from ..tms import CircuitOpenError, TmsRejected, TmsUnavailable
 
 log = logging.getLogger(__name__)
 
@@ -32,6 +33,11 @@ def require_console_token(request: Request, authorization: str | None = Header(d
 
 
 router = APIRouter(prefix="/api/console", tags=["console"], dependencies=[Depends(require_console_token)])
+
+
+class StartBody(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    awb: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
 
 
 class OpsMessage(BaseModel):
@@ -71,6 +77,24 @@ def list_conversations(
         needs_attention=needs_attention, limit=limit, offset=offset,
     )
     return {"data": rows, "limit": limit, "offset": offset}
+
+
+@router.post("/conversations")
+async def start_conversation(request: Request, body: StartBody) -> dict:
+    """Open (or return) the conversation for an AWB using the server's own TMS key. Used for demos and pilots."""
+    state = request.app.state
+    key = state.settings.secret("tms_api_key")
+    if not key or not state.settings.tms_base_url:
+        raise HTTPException(status_code=503, detail="TMS is not configured")
+    try:
+        async with state.tms_factory(key) as tms:
+            ndr = await tms.get_ndr_by_awb(body.awb)
+    except (TmsRejected, TmsUnavailable, CircuitOpenError):
+        raise HTTPException(status_code=503, detail="TMS unavailable") from None
+    if ndr is None:
+        raise HTTPException(status_code=404, detail="NDR not found")
+    conv_id, _ = await state.orch.start_conversation(ndr, api_key=key)
+    return {"conversation_id": conv_id}
 
 
 @router.get("/filters")
