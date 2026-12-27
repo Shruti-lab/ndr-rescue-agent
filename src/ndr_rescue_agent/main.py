@@ -1,0 +1,89 @@
+"""FastAPI application factory.
+
+Use `uvicorn ndr_rescue_agent.main:create_app --factory` (or the `ndr-rescue-agent` console script). There
+is deliberately no module-level `app`, so importing this module never reads settings or opens the DB.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+
+from .api import eval as eval_api
+from .api import webhooks as webhook_api
+from .config import Settings, get_settings
+from .ingest import Poller, WebhookIngest
+from .logging_setup import configure_logging
+from .orchestrator import Orchestrator
+from .store import Store
+from .tms import TmsClient
+
+log = logging.getLogger(__name__)
+
+
+def _build_orchestrator(settings: Settings) -> Orchestrator:
+    def tms_factory(api_key: str) -> TmsClient:
+        return TmsClient(settings.tms_base_url or "", api_key, rate_per_min=settings.tms_rate_per_min)
+
+    return Orchestrator(Store(settings.db_path), tms_factory, default_api_key=settings.secret("tms_api_key"))
+
+
+def create_app(*, settings: Settings | None = None, orchestrator: Orchestrator | None = None) -> FastAPI:
+    settings = settings or get_settings()
+    injected = orchestrator is not None
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        configure_logging(settings.log_level)
+        if not injected:
+            _wire(app, _build_orchestrator(settings))
+        tasks: list[asyncio.Task] = []
+        key = settings.secret("tms_api_key")
+        if settings.poller_enabled:
+            if key and settings.tms_base_url:
+                poller = Poller(app.state.orch, app.state.tms_factory, key, settings.poll_interval_min * 60)
+                tasks.append(asyncio.create_task(poller.run_forever(), name="ndr-poller"))
+            else:
+                log.warning("poller enabled but TMS_BASE_URL or TMS_API_KEY missing; not started")
+        log.info("startup", extra={"eval_hooks": settings.eval_hooks, "poller": bool(tasks), "llm_enabled": settings.llm_enabled})
+        try:
+            yield
+        finally:
+            for t in tasks:
+                t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            log.info("shutdown")
+
+    def _wire(app: FastAPI, orch: Orchestrator) -> None:
+        app.state.orch = orch
+        app.state.tms_factory = orch._tms_factory
+        app.state.webhook = WebhookIngest(orch, orch._tms_factory, settings.secret("tms_api_key"))
+
+    app = FastAPI(title="Dellivery NDR Rescue Agent", version="0.1.0", lifespan=lifespan)
+    app.state.settings = settings
+    if injected:
+        _wire(app, orchestrator)  # type: ignore[arg-type]
+
+    @app.exception_handler(RequestValidationError)
+    async def _invalid(_: Request, __: RequestValidationError) -> JSONResponse:
+        # Generic body: FastAPI's default echoes the rejected input, which can include an API key.
+        return JSONResponse({"error": "Invalid request"}, status_code=422)
+
+    @app.exception_handler(Exception)
+    async def _unexpected(_: Request, exc: Exception) -> JSONResponse:
+        log.error("unhandled error", extra={"error": type(exc).__name__})
+        return JSONResponse({"error": "Internal error"}, status_code=500)
+
+    @app.get("/health")
+    def health() -> dict[str, str]:
+        return {"status": "ok"}
+
+    app.include_router(webhook_api.router)
+    if settings.eval_hooks:
+        app.include_router(eval_api.router)
+    return app
