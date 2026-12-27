@@ -9,11 +9,14 @@ from __future__ import annotations
 import asyncio
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 
+from .api import console as console_api
 from .api import eval as eval_api
 from .api import webhooks as webhook_api
 from .config import Settings, get_settings
@@ -25,6 +28,10 @@ from .timers import TimerLoop
 from .tms import TmsClient
 
 log = logging.getLogger(__name__)
+
+WEB_DIR = Path(__file__).parent / "web"
+# Static pages load only their own scripts and styles: no inline code, no framing, no third parties.
+_CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 
 
 def _build_orchestrator(settings: Settings) -> Orchestrator:
@@ -73,6 +80,15 @@ def create_app(*, settings: Settings | None = None, orchestrator: Orchestrator |
     if injected:
         _wire(app, orchestrator)  # type: ignore[arg-type]
 
+    @app.middleware("http")
+    async def _security_headers(request: Request, call_next):
+        response = await call_next(request)
+        response.headers["Content-Security-Policy"] = _CSP
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
     @app.exception_handler(RequestValidationError)
     async def _invalid(_: Request, __: RequestValidationError) -> JSONResponse:
         # Generic body: FastAPI's default echoes the rejected input, which can include an API key.
@@ -88,6 +104,11 @@ def create_app(*, settings: Settings | None = None, orchestrator: Orchestrator |
         return {"status": "ok"}
 
     app.include_router(webhook_api.router)
+    if settings.secret("console_token"):  # unconfigured means nothing is exposed
+        app.include_router(console_api.router)
+        app.mount("/console", StaticFiles(directory=WEB_DIR / "console", html=True), name="console")
+    else:
+        log.warning("CONSOLE_TOKEN not set; ops console disabled")
     if settings.eval_hooks:
         app.include_router(eval_api.router)
     return app
