@@ -44,6 +44,9 @@ class Settings(BaseSettings):
     llm_endpoint: str | None = None
     llm_model: str = "llama-3.1-8b-instant"
 
+    # Per-brand tone, allowed actions and languages (G2). A missing file means defaults for every brand.
+    brands_path: str = "config/brands.yaml"
+
     # Background poller over the paginated NDR feed. Off by default: turning it on starts a conversation
     # for every open NDR the TMS key can see (a 2,000 backlog on a fresh sandbox tenant).
     poller_enabled: bool = False

@@ -206,6 +206,7 @@ class NluResult:
     slot: str | None = None
     address: Address | None = None
     mentions_prepaid: bool = False
+    source: str = "rules"            # "llm" results can steer the conversation but never trigger a TMS write
 
 
 def _consent(norm: str) -> str | None:

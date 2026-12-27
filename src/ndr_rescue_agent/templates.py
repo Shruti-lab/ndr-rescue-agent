@@ -31,6 +31,14 @@ _GREET = {
     "ta": "வணக்கம் {name}, நான் Dellivery-யிலிருந்து. ",
 }
 
+# Brand tone "formal" (G2) changes only the greeting of opening messages.
+_GREET_FORMAL = {
+    "en": "Dear {name}, this is Dellivery. ",
+    "hinglish": "Namaste {name} ji, main Dellivery se. ",
+    "hi": "नमस्ते {name} जी, मैं Dellivery से हूँ। ",
+    "ta": "வணக்கம் {name} அவர்களே, நான் Dellivery-யிலிருந்து. ",
+}
+
 _BODY: dict[str, dict[str, str]] = {
     "en": {
         "open_not_reachable": "We tried to deliver your {brand} order but could not reach you. Which day ({days}) and time (morning, afternoon or evening) suits you?",
@@ -228,22 +236,24 @@ _PLAIN: dict[str, dict[str, str]] = {
 OPENING_KEYS = frozenset(_BODY["en"])
 
 
-def _build() -> dict[str, dict[str, str]]:
+def _build(greet: dict[str, str]) -> dict[str, dict[str, str]]:
     out: dict[str, dict[str, str]] = {}
     for lang in LANGS:
         table = dict(_PLAIN[lang])
         for key, body in _BODY[lang].items():
-            table[key] = _GREET[lang] + body + _STOP_LINE[lang]
+            table[key] = greet[lang] + body + _STOP_LINE[lang]
         out[lang] = table
     return out
 
 
-TEMPLATES = _build()
+TEMPLATES = _build(_GREET)
+TEMPLATES_FORMAL = _build(_GREET_FORMAL)
 
 
-def render(lang: str, key: str, **kwargs: object) -> str:
-    """Render a template; unknown languages fall back to English."""
-    table = TEMPLATES.get(lang) or TEMPLATES["en"]
+def render(lang: str, key: str, *, tone: str = "friendly", **kwargs: object) -> str:
+    """Render a template; unknown languages fall back to English. Only opening messages differ by tone."""
+    tables = TEMPLATES_FORMAL if tone == "formal" else TEMPLATES
+    table = tables.get(lang) or tables["en"]
     return table[key].format(**kwargs)
 
 
