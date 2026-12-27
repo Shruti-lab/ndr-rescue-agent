@@ -203,6 +203,9 @@ class Orchestrator:
                 return False
             ship = self._store.get_shipment(conv["awb"])
             assert ship is not None
+            if ship["opted_out"]:                               # opted out via another shipment: stop the timer picking it up
+                self._store.update_conversation(conv_id, state="OPTED_OUT")
+                return False
             ctx = _Ctx(conv, ship, conv["slots"] or {}, conv.get("language") or "en", "OPENED")
             await self._say(ctx, "reminder", name=(ship.get("customer_name") or "there").split()[0], brand=(ship.get("brand") or ""))
             if not ctx.outbound:
@@ -224,6 +227,59 @@ class Orchestrator:
             await self._handoff(ctx, "no_reply", notify=False)
             self._save(ctx)
             return True
+
+    async def redrive_outbox(self, limit: int = 20) -> dict[str, int]:
+        """Re-send pending write-backs with their original idempotency keys (restart, outage, lost response).
+
+        A conversation parked in WRITING resumes through the normal write path, so the customer gets the
+        confirmation once the TMS accepts it. Other rows (opt-out flag, a write interrupted by a crash)
+        are re-sent and the conversation is flagged for ops, because the customer was never told.
+        """
+        stats = {"redriven": 0, "completed": 0, "no_key": 0}
+        for row in self._store.outbox_pending()[:limit]:
+            conv_id = row["conversation_id"] or ""
+            async with self._lock(conv_id):
+                fresh = self._store.outbox_get(row["idempotency_key"])
+                if not fresh or fresh["status"] != "pending":
+                    continue                                    # settled while we waited for the lock
+                conv = self._store.get_conversation(conv_id) if conv_id else None
+                key = self._keys.get(conv_id) or self._default_key
+                if not key:
+                    stats["no_key"] += 1
+                    if conv and not conv["needs_attention"]:
+                        self._store.update_conversation(conv_id, needs_attention=1)
+                        self._store.add_timeline(row["awb"], "TMS_WRITE_NO_KEY", {"action": row["action"]})
+                    continue
+                stats["redriven"] += 1
+                if conv and conv["state"] == "WRITING" and conv["mode"] == "bot":
+                    ship = self._store.get_shipment(conv["awb"])
+                    assert ship is not None
+                    ctx = _Ctx(conv, ship, conv["slots"] or {}, conv.get("language") or "en", "WRITING")
+                    self._ensure_slots(ctx.slots)
+                    await self._execute(ctx)
+                    self._save(ctx)
+                    if ctx.state != "WRITING":
+                        stats["completed"] += 1
+                else:
+                    await self._redrive_row(row, key, conv)
+        return stats
+
+    async def _redrive_row(self, row: dict, key: str, conv: dict | None) -> None:
+        awb, action = row["awb"], row["action"]
+        try:
+            async with self._tms_factory(key) as tms:
+                res = await tms.write_back(self._store, row["conversation_id"] or "", awb, action, row["payload"])
+        except Exception as exc:
+            log.error("redrive crashed", extra={"action": action, "error": type(exc).__name__})
+            return
+        if res.applied:
+            self._store.add_timeline(awb, "TMS_WRITE_OK", {"action": action, "status": res.status, "redriven": True})
+            if conv and action != "opt_out":
+                self._store.update_conversation(conv["id"], needs_attention=1)     # customer was never told
+        elif res.status == "failed":
+            self._store.add_timeline(awb, "TMS_WRITE_REJECTED", {"action": action, "code": res.code, "redriven": True})
+            if conv:
+                self._store.update_conversation(conv["id"], needs_attention=1)
 
     # ---------------------------------------------------------------- dispatch
 
@@ -505,9 +561,11 @@ class Orchestrator:
                 s.pop("date", None), s.pop("slot", None)
             await self._say(ctx, "write_rejected")
         elif res is not None and res.status == "pending":
-            self._store.add_timeline(ctx.awb, "TMS_WRITE_PENDING", {"action": action, "code": res.code})
+            first = ctx.state != "WRITING"                        # a timer retry must not repeat the notice
             ctx.state, ctx.attention = "WRITING", True            # outbox row is re-driven later with the same key
-            await self._say(ctx, "write_pending")
+            if first:
+                self._store.add_timeline(ctx.awb, "TMS_WRITE_PENDING", {"action": action, "code": res.code})
+                await self._say(ctx, "write_pending")
         else:
             self._store.add_timeline(ctx.awb, "TMS_WRITE_FAILED", {"action": action, "code": getattr(res, "code", "NO_KEY")})
             await self._handoff(ctx, "write_failed")

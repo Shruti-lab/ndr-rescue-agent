@@ -21,6 +21,7 @@ from .ingest import Poller, WebhookIngest
 from .logging_setup import configure_logging
 from .orchestrator import Orchestrator
 from .store import Store
+from .timers import TimerLoop
 from .tms import TmsClient
 
 log = logging.getLogger(__name__)
@@ -42,7 +43,10 @@ def create_app(*, settings: Settings | None = None, orchestrator: Orchestrator |
         configure_logging(settings.log_level)
         if not injected:
             _wire(app, _build_orchestrator(settings))
-        tasks: list[asyncio.Task] = []
+        timers = TimerLoop(
+            app.state.orch, reminder_after_min=settings.reminder_after_min, handoff_after_min=settings.handoff_after_min
+        )
+        tasks: list[asyncio.Task] = [asyncio.create_task(timers.run_forever(), name="ndr-timers")]
         key = settings.secret("tms_api_key")
         if settings.poller_enabled:
             if key and settings.tms_base_url:
@@ -50,7 +54,7 @@ def create_app(*, settings: Settings | None = None, orchestrator: Orchestrator |
                 tasks.append(asyncio.create_task(poller.run_forever(), name="ndr-poller"))
             else:
                 log.warning("poller enabled but TMS_BASE_URL or TMS_API_KEY missing; not started")
-        log.info("startup", extra={"eval_hooks": settings.eval_hooks, "poller": bool(tasks), "llm_enabled": settings.llm_enabled})
+        log.info("startup", extra={"eval_hooks": settings.eval_hooks, "poller": len(tasks) > 1, "llm_enabled": settings.llm_enabled})
         try:
             yield
         finally:
