@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NDR Rescue: Ops console</title>
+  <link rel="stylesheet" href="console.css">
+</head>
+<body>
+  <header>
+    <h1>NDR Rescue <span>Ops console</span></h1>
+    <div id="metrics" class="metrics" aria-live="polite"></div>
+    <button id="logout" class="ghost" hidden>Sign out</button>
+  </header>
+
+  <section id="login" class="login" hidden>
+    <h2>Sign in</h2>
+    <label for="token">Console token</label>
+    <input id="token" type="password" autocomplete="off" spellcheck="false">
+    <button id="login-btn">Sign in</button>
+    <p id="login-error" class="error" role="alert"></p>
+  </section>
+
+  <main id="app" hidden>
+    <aside class="list-pane">
+      <div class="filters">
+        <input id="f-awb" placeholder="AWB starts with" aria-label="AWB">
+        <select id="f-brand" aria-label="Brand"><option value="">All brands</option></select>
+        <select id="f-reason" aria-label="Reason"><option value="">All reasons</option></select>
+        <select id="f-state" aria-label="State"><option value="">All states</option></select>
+        <select id="f-lang" aria-label="Language"><option value="">All languages</option></select>
+        <label class="check"><input id="f-attn" type="checkbox"> Needs attention</label>
+      </div>
+      <div id="count" class="count"></div>
+      <ul id="list" class="list"></ul>
+    </aside>
+
+    <section class="detail-pane">
+      <div id="empty" class="empty">Select a conversation.</div>
+      <div id="detail" hidden>
+        <div class="detail-head">
+          <div>
+            <h2 id="d-title"></h2>
+            <div id="d-sub" class="muted"></div>
+          </div>
+          <div class="actions">
+            <button id="b-takeover">Take over</button>
+            <button id="b-release" class="ghost">Hand back to bot</button>
+            <button id="b-clear" class="ghost">Clear flag</button>
+          </div>
+        </div>
+        <div id="d-pending" class="warn" hidden></div>
+        <div class="cols">
+          <div class="chat">
+            <h3>Conversation</h3>
+            <div id="messages" class="messages"></div>
+            <div class="composer">
+              <input id="ops-text" maxlength="1000" placeholder="Take over to reply as ops" disabled>
+              <button id="b-send" disabled>Send</button>
+            </div>
+            <p id="action-error" class="error" role="alert"></p>
+          </div>
+          <div class="timeline-wrap">
+            <h3>Shipment timeline</h3>
+            <ol id="timeline" class="timeline"></ol>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="console.js"></script>
+</body>
+</html>

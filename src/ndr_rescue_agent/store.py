@@ -250,9 +250,13 @@ class Store:
             fields["slots"] = json.dumps(fields["slots"], ensure_ascii=False)
         self._update("conversations", "id", conv_id, fields, _CONVERSATION_FIELDS, touch=True)
 
+    def brands(self) -> list[str]:
+        return [r["brand"] for r in self._all("SELECT DISTINCT brand FROM shipments WHERE brand IS NOT NULL ORDER BY brand")]
+
     def list_conversations(
         self,
         *,
+        awb_prefix: str | None = None,
         brand: str | None = None,
         reason_code: str | None = None,
         state: str | None = None,
@@ -266,6 +270,9 @@ class Store:
             if val:
                 where.append(f"{col}=?")
                 params.append(val)
+        if awb_prefix:  # substr compare, not LIKE: "_" and "%" in an AWB must not act as wildcards
+            where.append("substr(c.awb, 1, ?)=?")
+            params += [len(awb_prefix), awb_prefix]
         if needs_attention is not None:
             where.append("c.needs_attention=?")
             params.append(1 if needs_attention else 0)

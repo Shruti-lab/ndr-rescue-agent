@@ -17,7 +17,7 @@ from typing import Any, Awaitable, Callable
 
 from . import templates as T
 from .nlu.parse import Address, NluResult, ist_today, nearest_valid_date, parse, valid_dates, validate_reattempt_date
-from .safety import guard_outgoing, hash_phone, is_stop
+from .safety import guard_outgoing, hash_phone, is_stop, violates_no_promise
 from .store import MAX_MESSAGE_CHARS, LimitExceeded, Store, utcnow
 from .tms import CircuitOpenError, TmsClient, TmsError, WriteResult
 
@@ -39,6 +39,14 @@ MAX_CLARIFY = 2
 # landmark such as "Discount Mart" cannot make the guard swallow a legitimate confirmation.
 _USER_FIELDS = {"line1", "landmark", "landmark_part", "name", "brand"}
 _TERMINAL = {"OPTED_OUT", "CLOSED", "HANDED_TO_OPS", "HUMAN"}
+
+
+class OpsError(Exception):
+    """An ops-console action was refused. `code` is one of not_found, not_human, opted_out, blocked, cap."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
 
 
 def _fmt(d: date) -> str:
@@ -227,6 +235,66 @@ class Orchestrator:
             await self._handoff(ctx, "no_reply", notify=False)
             self._save(ctx)
             return True
+
+    # ------------------------------------------------------------- ops console (M5)
+
+    async def takeover(self, conv_id: str) -> bool:
+        """Ops takes the conversation: the bot goes silent (inbound messages are still recorded)."""
+        async with self._lock(conv_id):
+            conv = self._store.get_conversation(conv_id)
+            if conv is None:
+                raise OpsError("not_found")
+            if conv["mode"] == "human":
+                return False
+            self._store.update_conversation(conv_id, mode="human")
+            self._store.add_timeline(conv["awb"], "HUMAN_TAKEOVER")
+            return True
+
+    async def release(self, conv_id: str) -> bool:
+        """Hand the conversation back to the bot. A conversation parked for ops resumes collecting."""
+        async with self._lock(conv_id):
+            conv = self._store.get_conversation(conv_id)
+            if conv is None:
+                raise OpsError("not_found")
+            if conv["mode"] != "human":
+                return False
+            fields: dict[str, Any] = {"mode": "bot", "needs_attention": 0}
+            if conv["state"] == "HANDED_TO_OPS":
+                fields["state"] = "COLLECTING"
+            self._store.update_conversation(conv_id, **fields)
+            self._store.add_timeline(conv["awb"], "HUMAN_RELEASED")
+            return True
+
+    async def ops_message(self, conv_id: str, text: str) -> None:
+        """Send a message to the customer as ops. Only in human mode, never to an opted-out customer,
+        and never one that names a refund or discount (the same guard the bot's own messages pass)."""
+        async with self._lock(conv_id):
+            conv = self._store.get_conversation(conv_id)
+            if conv is None:
+                raise OpsError("not_found")
+            if conv["mode"] != "human":
+                raise OpsError("not_human")
+            ship = self._store.get_shipment(conv["awb"])
+            assert ship is not None
+            if ship["opted_out"]:
+                self._store.add_timeline(conv["awb"], "SEND_BLOCKED_OPTOUT", {"key": "ops_message"})
+                raise OpsError("opted_out")
+            if violates_no_promise(text):
+                self._store.add_timeline(conv["awb"], "OPS_MESSAGE_BLOCKED")
+                raise OpsError("blocked")
+            try:
+                self._store.add_message(conv_id, "out", "ops", text)
+            except LimitExceeded:
+                raise OpsError("cap") from None
+            self._store.add_timeline(conv["awb"], "OPS_MESSAGE_SENT")
+
+    async def clear_attention(self, conv_id: str) -> None:
+        async with self._lock(conv_id):
+            conv = self._store.get_conversation(conv_id)
+            if conv is None:
+                raise OpsError("not_found")
+            self._store.update_conversation(conv_id, needs_attention=0)
+            self._store.add_timeline(conv["awb"], "ATTENTION_CLEARED")
 
     async def redrive_outbox(self, limit: int = 20) -> dict[str, int]:
         """Re-send pending write-backs with their original idempotency keys (restart, outage, lost response).

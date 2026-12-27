@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dellivery support chat</title>
+  <link rel="stylesheet" href="chat.css">
+</head>
+<body>
+  <div class="phone">
+    <header>
+      <div class="avatar">D</div>
+      <div><b>Dellivery</b><small id="status">Delivery support</small></div>
+    </header>
+    <div id="messages" class="messages" aria-live="polite"></div>
+    <div id="notice" class="notice" hidden></div>
+    <div class="composer">
+      <input id="text" maxlength="1000" placeholder="Type a message" autocomplete="off" disabled>
+      <button id="send" disabled aria-label="Send">&#10148;</button>
+    </div>
+  </div>
+  <script src="chat.js"></script>
+</body>
+</html>
