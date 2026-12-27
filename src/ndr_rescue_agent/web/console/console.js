@@ -173,6 +173,17 @@ $("login-btn").addEventListener("click", signIn);
 $("token").addEventListener("keydown", (e) => { if (e.key === "Enter") signIn(); });
 $("logout").addEventListener("click", () => signOut(""));
 ["f-awb", "f-brand", "f-reason", "f-state", "f-lang", "f-attn"].forEach((id) => $(id).addEventListener("input", () => refreshList().catch(() => {})));
+$("b-chat").addEventListener("click", () => { if (selected) window.open("/chat/#" + selected, "_blank", "noopener"); });
+$("start-btn").addEventListener("click", async () => {
+  const awb = $("start-awb").value.trim();
+  if (!awb) return;
+  $("start-error").textContent = "";
+  try {
+    const r = await api("/conversations", { method: "POST", body: { awb } });
+    $("start-awb").value = ""; selected = r.conversation_id;
+    await loadDetail(); await refreshList();
+  } catch (e) { if (e.message !== "unauthorized") $("start-error").textContent = e.message; }
+});
 $("b-takeover").addEventListener("click", () => act("/takeover"));
 $("b-release").addEventListener("click", () => act("/release"));
 $("b-clear").addEventListener("click", () => act("/clear-attention"));

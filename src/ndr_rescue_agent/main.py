@@ -16,6 +16,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from .api import chat as chat_api
 from .api import console as console_api
 from .api import eval as eval_api
 from .api import webhooks as webhook_api
@@ -104,6 +105,8 @@ def create_app(*, settings: Settings | None = None, orchestrator: Orchestrator |
         return {"status": "ok"}
 
     app.include_router(webhook_api.router)
+    app.include_router(chat_api.router)
+    app.mount("/chat", StaticFiles(directory=WEB_DIR / "chat", html=True), name="chat")
     if settings.secret("console_token"):  # unconfigured means nothing is exposed
         app.include_router(console_api.router)
         app.mount("/console", StaticFiles(directory=WEB_DIR / "console", html=True), name="console")
