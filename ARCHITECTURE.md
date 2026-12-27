@@ -284,5 +284,5 @@ Scale-out path beyond the pilot: replace SQLite with Postgres, run the poller as
 | Area | Status |
 |---|---|
 | Sandbox behaviour verified (pagination shape, pincode semantics, idempotency, opt-out) | Done |
-| Code (TMS client, agent, console, eval) | Planned, not yet written |
-| `docs/discovery.md` (M1) | Planned |
+| Code (TMS client, agent, console, eval) | Done |
+| `docs/discovery.md` (M1) | Done |

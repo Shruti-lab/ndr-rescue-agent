@@ -1,0 +1,28 @@
+# Per-brand agent settings (G2). A brand that is not listed gets `default`; a listed brand overrides only
+# the fields it names.
+#
+#   tone             friendly | formal. Changes the greeting on the opening message.
+#   allowed_actions  what the agent may do for this brand: reattempt, address, prepaid, rto.
+#                    If the customer's outcome is not listed, the conversation goes to ops and nothing is
+#                    written to the TMS. If "prepaid" is missing, COD-not-ready shipments go straight to
+#                    ops without messaging the customer.
+#   languages        reply languages: en, hinglish, hi, ta. Anything else is answered in English
+#                    (or the first language listed, if English is not allowed). Customers are still
+#                    understood in every language; this only limits what we reply in.
+#
+# The pilot ships with every brand fully enabled, so no customer is refused service by default. Restrict a
+# brand only after its account manager asks for it, for example:
+#
+#   Bombay Shaving Co:
+#     allowed_actions: [reattempt, address, rto]     # no prepaid switch for this brand
+#   Sugar Cosmetics:
+#     languages: [en, hinglish]                      # replies in English or Hinglish only
+
+default:
+  tone: friendly
+  allowed_actions: [reattempt, address, prepaid, rto]
+  languages: [en, hinglish, hi, ta]
+
+brands:
+  Lenskart Lite:
+    tone: formal

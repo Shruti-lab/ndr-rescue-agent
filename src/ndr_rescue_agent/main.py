@@ -21,7 +21,9 @@ from .api import console as console_api
 from .api import eval as eval_api
 from .api import webhooks as webhook_api
 from .config import Settings, get_settings
+from .brands import load_brands_or_defaults
 from .ingest import Poller, WebhookIngest
+from .llm import LlmFallback
 from .logging_setup import configure_logging
 from .orchestrator import Orchestrator
 from .store import Store
@@ -35,11 +37,19 @@ WEB_DIR = Path(__file__).parent / "web"
 _CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 
 
-def _build_orchestrator(settings: Settings) -> Orchestrator:
+def _build_orchestrator(settings: Settings) -> tuple[Orchestrator, LlmFallback | None]:
     def tms_factory(api_key: str) -> TmsClient:
         return TmsClient(settings.tms_base_url or "", api_key, rate_per_min=settings.tms_rate_per_min)
 
-    return Orchestrator(Store(settings.db_path), tms_factory, default_api_key=settings.secret("tms_api_key"))
+    store = Store(settings.db_path)
+    llm = None
+    if settings.llm_enabled:  # without a key and endpoint the agent runs rules-only
+        llm = LlmFallback(settings.llm_endpoint or "", settings.secret("llm_api_key") or "", settings.llm_model, store)
+    orch = Orchestrator(
+        store, tms_factory, default_api_key=settings.secret("tms_api_key"), fallback=llm,
+        brands=load_brands_or_defaults(settings.brands_path),
+    )
+    return orch, llm
 
 
 def create_app(*, settings: Settings | None = None, orchestrator: Orchestrator | None = None) -> FastAPI:
@@ -49,8 +59,10 @@ def create_app(*, settings: Settings | None = None, orchestrator: Orchestrator |
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         configure_logging(settings.log_level)
+        llm: LlmFallback | None = None
         if not injected:
-            _wire(app, _build_orchestrator(settings))
+            orch, llm = _build_orchestrator(settings)
+            _wire(app, orch)
         timers = TimerLoop(
             app.state.orch, reminder_after_min=settings.reminder_after_min, handoff_after_min=settings.handoff_after_min
         )
@@ -69,6 +81,8 @@ def create_app(*, settings: Settings | None = None, orchestrator: Orchestrator |
             for t in tasks:
                 t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+            if llm:
+                await llm.aclose()
             log.info("shutdown")
 
     def _wire(app: FastAPI, orch: Orchestrator) -> None:

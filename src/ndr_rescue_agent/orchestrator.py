@@ -16,6 +16,7 @@ from datetime import date
 from typing import Any, Awaitable, Callable
 
 from . import templates as T
+from .brands import BrandConfig, BrandRegistry
 from .nlu.parse import Address, NluResult, ist_today, nearest_valid_date, parse, valid_dates, validate_reattempt_date
 from .safety import guard_outgoing, hash_phone, is_stop, violates_no_promise
 from .store import MAX_MESSAGE_CHARS, LimitExceeded, Store, utcnow
@@ -35,6 +36,10 @@ REASON_GOAL = {
 }
 MAX_PIN_FAILS = 3
 MAX_CLARIFY = 2
+MAX_LLM_CALLS_PER_CONVERSATION = 3     # bounds LLM spend and abuse; after that the rules decide alone
+# The action a conversation goal needs, for the brand's allowed_actions check (G2).
+GOAL_ACTION = {"reattempt": "reattempt", "address": "address", "prepaid": "prepaid"}
+PENDING_ACTION = {"reattempt": "reattempt", "address": "address", "prepaid": "prepaid", "rto": "rto"}
 # Template fields that carry customer-supplied text; they are blanked before the output guard runs so a
 # landmark such as "Discount Mart" cannot make the guard swallow a legitimate confirmation.
 _USER_FIELDS = {"line1", "landmark", "landmark_part", "name", "brand"}
@@ -92,7 +97,9 @@ class Orchestrator:
         default_api_key: str | None = None,
         today_fn: Callable[[], date] = ist_today,
         fallback: Fallback | None = None,
+        brands: BrandRegistry | None = None,
     ) -> None:
+        self._brands = brands or BrandRegistry.defaults()
         self._store = store
         self._tms_factory = tms_factory
         self._default_key = default_api_key
@@ -130,8 +137,9 @@ class Orchestrator:
         ship = self._store.get_shipment(awb)
         assert ship is not None
         conv_id = f"conv_{uuid.uuid4().hex[:16]}"
+        cfg = self._brands.for_brand(ship.get("brand"))
         lang = (ship.get("language") or "en")
-        lang = lang if lang in T.LANGS else "en"
+        lang = cfg.reply_language(lang if lang in T.LANGS else "en")
         goal = REASON_GOAL.get(ndr.get("reason_code", ""), "reattempt")
         slots = {"goal": goal, "address": {}, "clarify": 0, "pin_fail": 0, "lm_asked": 0, "rev": {}, "last": {}}
         conv = self._store.create_conversation(conv_id, awb, "OPENED", lang)
@@ -143,6 +151,9 @@ class Orchestrator:
         if ship["opted_out"]:
             ctx.state = "OPTED_OUT"
             self._store.add_timeline(awb, "SEND_BLOCKED_OPTOUT", {"at": "opening"})
+        elif GOAL_ACTION.get(goal) and not cfg.allows(GOAL_ACTION[goal]):
+            # The brand does not allow what this failure needs: ops handles it, the customer is not messaged.
+            await self._handoff(ctx, "action_not_allowed", notify=False)
         else:
             today = self._today()
             await self._say(
@@ -184,8 +195,20 @@ class Orchestrator:
                 return []
 
             nlu = parse(text, self._today())
-            if nlu.intent == "unknown" and self._fallback:
-                nlu = (await self._fallback(text, {"goal": ctx.slots.get("goal"), "state": ctx.state})) or nlu
+            if (
+                nlu.intent == "unknown" and self._fallback
+                and ctx.slots.get("goal") != "address"                 # address conversations never reach a model
+                and ctx.slots.get("llm_calls", 0) < MAX_LLM_CALLS_PER_CONVERSATION
+            ):
+                ctx.slots["llm_calls"] = ctx.slots.get("llm_calls", 0) + 1
+                context = {
+                    "goal": ctx.slots.get("goal"), "state": ctx.state, "today": self._today().isoformat(),
+                    "names": [ctx.ship.get("customer_name")],          # masked by the fallback before any call
+                }
+                try:
+                    nlu = (await self._fallback(text, context)) or nlu
+                except Exception as exc:                               # the rules' answer stands
+                    log.error("llm fallback crashed", extra={"error": type(exc).__name__})
             self._update_language(ctx, text, nlu)
             self._store.add_timeline(ctx.awb, "CUSTOMER_MESSAGE", {"intent": nlu.intent, "language": ctx.lang})
 
@@ -388,8 +411,11 @@ class Orchestrator:
             await self._to_reattempt(ctx)
         elif intent == "confirm":
             if s["goal"] == "prepaid":
-                s["pending"] = {"type": "prepaid"}
-                await self._execute(ctx)
+                if nlu.source == "llm":                         # a model's reading never writes by itself
+                    await self._propose(ctx, {"type": "prepaid"})
+                else:
+                    s["pending"] = {"type": "prepaid"}
+                    await self._execute(ctx)
             elif s["goal"] == "refusal":
                 await self._to_reattempt(ctx)
             else:
@@ -421,10 +447,14 @@ class Orchestrator:
     async def _on_confirming(self, ctx: _Ctx, nlu: NluResult) -> None:
         s, intent = ctx.slots, nlu.intent
         ptype = (s.get("pending") or {}).get("type")
-        if intent == "confirm":
+        if intent == "confirm" and nlu.source == "llm":
+            await self._clarify(ctx)                            # the write needs the customer's own, rule-verified yes
+        elif intent == "confirm":
             await self._execute(ctx)
         elif intent in {"not_ordered", "refuse"}:
-            if ptype == "rto":
+            if ptype == "rto" and nlu.source == "llm":
+                await self._clarify(ctx)
+            elif ptype == "rto":
                 await self._execute(ctx)                        # customer insisted: do not fight
             else:
                 await self._propose(ctx, {"type": "rto", "reason": "customer_not_ordered" if intent == "not_ordered" else "customer_refused"})
@@ -553,6 +583,11 @@ class Orchestrator:
 
     async def _propose(self, ctx: _Ctx, pending: dict) -> None:
         """Move to CONFIRMING and read the structured outcome back to the customer."""
+        action = PENDING_ACTION.get(pending["type"])
+        if action and not self._cfg(ctx).allows(action):        # brand config (G2): this brand does not allow it
+            self._store.add_timeline(ctx.awb, "ACTION_NOT_ALLOWED", {"action": action})
+            await self._handoff(ctx, "action_not_allowed")
+            return
         ctx.slots["pending"] = pending
         ctx.state = "CONFIRMING"
         key, kw = self._question(ctx)
@@ -717,9 +752,10 @@ class Orchestrator:
             if ctx.conv["mode"] == "human":
                 self._store.add_timeline(awb, "SEND_BLOCKED_HUMAN", {"key": key})
                 return
-        text = T.render(ctx.lang, key, **kw)
+        tone = self._cfg(ctx).tone
+        text = T.render(ctx.lang, key, tone=tone, **kw)
         guard_kw = {k: ("x" if k in _USER_FIELDS else v) for k, v in kw.items()}
-        guard_text = T.render(ctx.lang, key, **guard_kw)
+        guard_text = T.render(ctx.lang, key, tone=tone, **guard_kw)
         if prefix:
             lead = T.render(ctx.lang, prefix).rstrip() + " "
             text, guard_text = lead + text, lead + guard_text
@@ -748,12 +784,15 @@ class Orchestrator:
         for k, v in (("address", {}), ("clarify", 0), ("pin_fail", 0), ("lm_asked", 0), ("rev", {}), ("last", {}), ("goal", "reattempt")):
             slots.setdefault(k, v)
 
-    @staticmethod
-    def _update_language(ctx: _Ctx, text: str, nlu: NluResult) -> None:
+    def _cfg(self, ctx: _Ctx) -> BrandConfig:
+        return self._brands.for_brand(ctx.ship.get("brand"))
+
+    def _update_language(self, ctx: _Ctx, text: str, nlu: NluResult) -> None:
         if nlu.language != "en":
             ctx.lang = nlu.language
         elif ctx.lang != "en" and len(re.findall(r"[A-Za-z]+", text)) >= 3:
             ctx.lang = "en"                                     # short replies like "yes" never flip the language
+        ctx.lang = self._cfg(ctx).reply_language(ctx.lang)      # replies stay within the brand's allowed languages
 
     def _save(self, ctx: _Ctx) -> None:
         self._store.update_conversation(
