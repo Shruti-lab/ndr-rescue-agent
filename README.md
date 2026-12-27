@@ -2,7 +2,7 @@
 
 An AI agent that contacts customers of failed COD deliveries (NDRs) on a WhatsApp-style chat, in their language. It collects a fix (new slot, corrected address, switch to prepaid, or RTO confirmation), then writes the result back to the TMS safely.
 
-Status: design and scoping done, sandbox behaviour verified, implementation not yet written. See [`ARCHITECTURE.md`](ARCHITECTURE.md), section 12. Commands below describe the intended interface of the build.
+See [`ARCHITECTURE.md`](ARCHITECTURE.md), section 12. Commands below describe the intended interface of the build.
 
 ## The problem in numbers
 - About 18% of COD orders fail first attempt. Each RTO costs the brand INR 150 to 200.
@@ -16,7 +16,7 @@ Status: design and scoping done, sandbox behaviour verified, implementation not 
 ## Architecture in one paragraph
 A poller reads the paginated TMS NDR feed (webhook is an optimisation only) and starts one conversation per NDR. An orchestrator state machine drives the chat. NLU extracts intent and slots (rules first, LLM fallback, PII masked). Replies come from reviewed templates, so the model cannot promise anything. Confirmed outcomes go to the TMS through a rate-limited, retrying client using deterministic idempotency keys and verify-after-write. Everything lands in a per-shipment timeline shown in an ops console with human takeover and metrics.
 
-## Repository layout (planned)
+## Repository layout
 ```
 app/
   main.py            FastAPI app, routes, startup
@@ -37,7 +37,7 @@ docs/discovery.md    M1 discovery note
 ARCHITECTURE.md
 ```
 
-## Quick start (target)
+## Quick start
 Requires Python 3.11 or newer.
 
 ```bash
@@ -94,7 +94,7 @@ curl -s -X POST http://127.0.0.1:8080/api/eval/conversations/<id>/messages \
 # -> {"messages":[{"text":"..."}]}
 ```
 
-## Tests and evaluation (target)
+## Tests and evaluation
 ```bash
 pytest -q                 # unit tests plus failure injection (500s, 429s, lost write response)
 python eval/run.py        # replays the 300 sample conversations; prints accuracy and INR per rescued shipment
